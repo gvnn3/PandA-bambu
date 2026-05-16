@@ -25,6 +25,9 @@ _(none — all session goals met)_
 - [x] Build (`make -j$(nproc)`) and install (`make install`) — bambu binary ~30 MB
       and `libbambu_clang16.a` produced.
 - [x] Smoke-test: `clang-16 -emit-llvm -S adder.c` → bambu → `add.v` (230 lines Verilog).
+- [x] Initialize `examples/CHStone/CHStone` submodule.
+- [x] Real-design smoke-test: `clang-16 -O1 -emit-llvm -S adpcm.c` → bambu (`--top-fname=adpcm_main`)
+      → `adpcm_main.v` (27 429 lines, 65 modules, 37 `.mem`, 109 cycles, ~101 MHz, 106 DSPs).
 - [x] Record findings in `docs/notebook.md` via `/notebook`.
 - [x] Create `gnn-tryout` branch and switch to it.
 - [x] Create `prompts.md` and seed with the initial user request.

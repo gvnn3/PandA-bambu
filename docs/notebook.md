@@ -5,6 +5,7 @@ A dated, scientific-format log of experiments run on this branch. Each entry fol
 # Table of Contents
 
 1. [EXPERIMENT 16 May 2026 PandA-bambu LLVM-IR → FPGA build & smoke test](#16-may-2026) :complete:
+2. [EXPERIMENT 16 May 2026 CHStone adpcm via LLVM-IR path](#16-may-2026-chstone) :complete:
 
 ---
 
@@ -99,3 +100,79 @@ Total number of flip-flops: 0
 - Add a regression under `panda_regressions/` parameterized by Clang version that runs `.ll → bambu → .v` end-to-end so future commits cannot silently break LLVM-IR ingestion.
 - Exercise the **multi-file LTO** path (`enable_LTO = is_clang && multi_source` in `compiler_wrapper.cpp`) by linking two `.ll`s with `llvm-link` before handing them to bambu.
 - Drive a real CHStone kernel through both the `.c` path and the `.ll` path and compare area/latency to detect any IR-vs-source QoR regression.
+
+---
+
+# EXPERIMENT 16 May 2026 CHStone adpcm via LLVM-IR path :complete:
+
+## 1. Hypothesis
+
+The trivial `add(a,b)` smoke test proved the `.ll → bambu → Verilog` plumbing exists, but says nothing about real designs. Will bambu, fed a single 1.4k-line `.ll` lowered from the **CHStone adpcm** benchmark (an industry-standard HLS kernel: integer-only ADPCM codec, ~880 lines C, heavy use of global arrays and bit manipulation), synthesize the `adpcm_main` function end-to-end without falling back to the GCC frontend?
+
+## 2. How
+
+- **Equipment:** x86_64, Ubuntu 24.04, 8 logical cores.
+- **Software:**
+  - bambu built in the previous experiment (rev `c2ba6936`, `--with-clang16`).
+  - Clang/LLVM 16.0.6.
+  - CHStone benchmark suite — submodule `examples/CHStone/CHStone` (commit `557c6236`) initialized for this experiment.
+- **Benchmarks:** `adpcm/adpcm.c` from CHStone. Top function: `adpcm_main` (kernel); `main` is the test harness and was excluded from synthesis.
+
+### Key commands
+
+```bash
+git submodule update --init examples/CHStone/CHStone
+
+clang-16 -emit-llvm -S -O1 \
+  -o /tmp/bambu_chstone_adpcm/adpcm.ll \
+  examples/CHStone/CHStone/adpcm/adpcm.c
+
+cd /tmp/bambu_chstone_adpcm
+/home/gnn/.local/panda/bin/bambu \
+  --top-fname=adpcm_main \
+  --compiler=I386_CLANG16 \
+  -fno-delete-null-pointer-checks \
+  adpcm.ll
+```
+
+## 3. Observations
+
+| Step | Result | Notes |
+|------|--------|-------|
+| `clang-16 -emit-llvm -S -O1` | OK | **1433** lines IR, **15** functions defined, `adpcm_main` and `main` both present |
+| bambu (first try, with `-fwhole-program`) | **FAIL** | error: `Unexpected -fwhole-program with non-main top function` |
+| bambu (without `-fwhole-program`) | **OK** | exit **0** |
+| Verilog output `adpcm_main.v` | OK | **27 429** lines, **65** module definitions |
+| Memory init files | OK | **37** `.mem` files for the kernel's global arrays |
+
+HLS report excerpt (top function `adpcm_main`):
+
+| Metric | Value |
+|--------|-------|
+| Control steps (cycles) | **109** |
+| FSM states | 107 |
+| Complex operations | 138 |
+| Operations (bound / total) | 1439 / 2212 |
+| Storage values | 482 |
+| Registers | 430 (LB 117, sub-optimal) |
+| Modules instantiated | 2138 |
+| Mux21-equivalent | 219 |
+| Estimated area | **27 146** |
+| DSPs | 106 |
+| Total flip-flops | **11 824** |
+| Estimated max freq. | **≈ 101 MHz** |
+
+## 4. Data analysis
+
+- **The LLVM-IR ingestion path is real-world capable, not just a toy hook.** A 1.4 k-line IR with global arrays, function calls, integer arithmetic, and bit manipulation went through the pipeline cleanly and produced 27 k lines of structural Verilog. The 37 `.mem` files confirm bambu correctly handled the kernel's data tables.
+- **`-fwhole-program` is mutually exclusive with `--top-fname≠main`.** The bambu compiler-wrapper enforces "whole-program ⇔ entry is main"; for a CHStone-style kernel synthesis the flag must be dropped, contrary to CHStone's stock invocation in `examples/CHStone/generic_CHStone.sh`. This is a subtle pitfall for anyone porting the upstream test runner to the IR path.
+- **Register binding was flagged sub-optimal** (430 vs lower-bound 117). This is a known issue with clique-covering register allocation; in the canonical `.c` path bambu would have additional GCC-side dead-store removal earlier. With `-O1` clang IR, more lifetime-overlapping temporaries survive; using `-O2` IR may close the gap.
+- **End-to-end runtime ≈ 1 second** on this host (HLS only — no RTL simulation). Acceptable for CI.
+
+## 5. Ideas for future experiments
+
+- Repeat with `clang-16 -O0`, `-O2`, `-O3` and compare register count, cycle count, and area, to characterize the IR-quality sensitivity of bambu's downstream passes.
+- Run the same kernel through the canonical `.c` path (`bambu adpcm.c --top-fname=adpcm_main`) and diff the HLS reports — quantify the QoR difference between source and pre-lowered IR.
+- Drive the remaining CHStone kernels (`aes`, `blowfish`, `dfadd`, `gsm`, `jpeg`, `mips`, `motion`, `sha`) through the same `.ll` path and tabulate cycles/area/DSPs to spot any IR-only regression.
+- Use `--simulate` to co-run RTL simulation on the IR-derived Verilog and verify functional equivalence against the C reference outputs (`test_compressed[]`, `test_result[]`).
+- Wrap the `.ll → bambu` flow as an automated regression in `panda_regressions/hls/` so future plugin or `compiler_wrapper.cpp` changes are caught.

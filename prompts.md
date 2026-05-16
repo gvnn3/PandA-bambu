@@ -22,3 +22,5 @@ A chronological log of user prompts driving work on the `gnn-tryout` branch.
 > installed continue
 > installed, continue
 > installed, continue
+> Commit changes.  Never push.
+> run the smoke test through a CHStone kernel
